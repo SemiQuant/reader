@@ -3959,18 +3959,7 @@ class PDFView {
 			action.triggered = true;
 		}
 		else if (action.type === 'selectText') {
-			if (action.mode === 'chars') {
-				this._selectionRanges = getModifiedSelectionRanges(this._pdfPages, this._selectionRanges, position);
-			}
-			else if (action.mode === 'words') {
-				this._selectionRanges = getWordSelectionRanges(this._pdfPages, this.pointerDownPosition, position);
-			}
-			else if (action.mode === 'lines') {
-				this._selectionRanges = getLineSelectionRanges(this._pdfPages, this.pointerDownPosition, position);
-			}
-			if (this._selectionRanges.length && !this._selectionRanges[0].collapsed) {
-				action.triggered = true;
-			}
+			this._updateTextSelection(action, position);
 		}
 		else if (action.type === 'moveAndDrag' && (dragging || this._touchTransform)) {
 			let rect = getPositionBoundingRect(action.annotation.position);
@@ -4058,6 +4047,21 @@ class PDFView {
 		}
 		this._render();
 	}, () => ['ink', 'eraser'].includes(this._tool.type) || this._touchTransform ? 0 : 50);
+
+	_updateTextSelection(action, position) {
+		if (action.mode === 'chars') {
+			this._selectionRanges = getModifiedSelectionRanges(this._pdfPages, this._selectionRanges, position);
+		}
+		else if (action.mode === 'words') {
+			this._selectionRanges = getWordSelectionRanges(this._pdfPages, this.pointerDownPosition, position);
+		}
+		else if (action.mode === 'lines') {
+			this._selectionRanges = getLineSelectionRanges(this._pdfPages, this.pointerDownPosition, position);
+		}
+		if (this._selectionRanges.length && !this._selectionRanges[0].collapsed) {
+			action.triggered = true;
+		}
+	}
 
 	_shouldHandleBackdropTap(event, position, axisMovementTolerancePx) {
 		let pointerDownTap = this._pointerDownTap;
@@ -4159,6 +4163,12 @@ class PDFView {
 		});
 
 		let position = this.pointerEventToPosition(event);
+		// Pointer moves are throttled, and a finger is usually still moving when lifted,
+		// so extend the selection to where the pointer was released
+		if (this.pointerDownPosition && this.action?.type === 'selectText') {
+			this._updateTextSelection(this.action, position
+				|| this.pointerEventToAltPosition(event, this.pointerDownPosition.pageIndex));
+		}
 		let pageTurnDirection = this._getEdgePageTurnDirection(event, this._pointerDownTap?.x);
 		let handleBackdropTap = this._shouldHandleBackdropTap(
 			event,

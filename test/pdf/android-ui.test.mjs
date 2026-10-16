@@ -49,6 +49,7 @@ const [
 	import('../../src/pdf/pdf-view.js'),
 	import('../../src/pdf/native-text-selection.js'),
 ]);
+const selectionModule = await import('../../src/pdf/selection.js');
 
 function createRoot() {
 	let attributes = new Set();
@@ -1327,6 +1328,39 @@ test('Android backdrop taps wait for a possible second tap', (t) => {
 	assert.equal(calls.previous, 0);
 	assert.equal(calls.backdrop, 1);
 	assert.equal(view._pendingBackdropTap, null);
+});
+
+test('Text selection extends to where a dragging pointer is released', () => {
+	let { getSelectionRanges } = selectionModule;
+	let chars = [...'abcdef'].map((c, i) => ({
+		c,
+		pageIndex: 0,
+		offset: i,
+		rotation: 0,
+		rect: [i * 10, 0, i * 10 + 10, 10],
+		inlineRect: [i * 10, 0, i * 10 + 10, 10],
+	}));
+	let pdfPages = { 0: { chars, viewBox: [0, 0, 100, 100] } };
+	let point = x => ({ pageIndex: 0, rects: [[x, 5, x, 5]] });
+	let added = [];
+	let fixture = createPointerView();
+	Object.assign(fixture.view, {
+		_tool: { type: 'highlight', color: '#ffd400' },
+		_pdfPages: pdfPages,
+		pointerDownPosition: point(1),
+		action: { type: 'selectText', mode: 'chars', triggered: true },
+		// The last throttled pointer move only reached "b"
+		_selectionRanges: getSelectionRanges(pdfPages, point(1), point(17)),
+		_updateTextSelection: PDFView.prototype._updateTextSelection,
+		_getAnnotationFromSelectionRanges: PDFView.prototype._getAnnotationFromSelectionRanges,
+		_getPageLabel: () => '1',
+		_onAddAnnotation: annotation => added.push(annotation),
+		_setSelectionRanges() {},
+	});
+	fixture.setPosition(point(47));
+
+	PDFView.prototype._handlePointerUp.call(fixture.view, createPointerEvent());
+	assert.deepEqual(added.map(x => x.text), ['abcde']);
 });
 
 test('Android edge taps tolerate boundary drift and use the delayed pointer path', (t) => {
