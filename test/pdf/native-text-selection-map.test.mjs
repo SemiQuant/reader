@@ -7,6 +7,7 @@ import {
 	getMappedSelectionEndpoints,
 	getMatchingSelectionRanges,
 	getNormalizedUnits,
+	isSelectionFocusJump,
 	selectionTextMatches
 } from '../../src/pdf/native-text-selection-map.mjs';
 
@@ -187,4 +188,26 @@ test('rejects selection when mapped and fallback text both differ', () => {
 		() => [{ text: 'fallback text' }]
 	);
 	assert.equal(result, null);
+});
+
+function lineRect(top, height = 20) {
+	return { top, bottom: top + height };
+}
+
+test('accepts focus moves of a few lines', () => {
+	assert.equal(isSelectionFocusJump(lineRect(100), lineRect(100), false, false), false);
+	assert.equal(isSelectionFocusJump(lineRect(160), lineRect(100), false, false), false);
+});
+
+test('detects a focus jump of many lines', () => {
+	assert.equal(isSelectionFocusJump(lineRect(700), lineRect(100), false, false), true);
+	assert.equal(isSelectionFocusJump(lineRect(0), lineRect(500), false, false), true);
+});
+
+test('keeps rejecting a jump that repeats while over a gap', () => {
+	assert.equal(isSelectionFocusJump(lineRect(700), lineRect(100), true, true), true);
+});
+
+test('accepts a far focus that differs from the rejected one', () => {
+	assert.equal(isSelectionFocusJump(lineRect(400), lineRect(100), false, true), false);
 });

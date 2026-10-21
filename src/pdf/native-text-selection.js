@@ -9,7 +9,8 @@ import {
 	buildReaderUnitMap,
 	getMappedSelectionEndpoints,
 	getMatchingSelectionRanges,
-	getNormalizedUnits
+	getNormalizedUnits,
+	isSelectionFocusJump
 } from './native-text-selection-map.mjs';
 
 const SELECTION_SETTLE_DELAY = 100;
@@ -140,6 +141,8 @@ export class PDFNativeTextSelection {
 		this._syncAnimationFrame = null;
 		this._syncTimeout = null;
 		this._lastValidSelection = null;
+		this._lastAcceptedSelection = null;
+		this._rejectedFocus = null;
 		this._pagePointerDown = false;
 		this._pagePointerReleaseTimeout = null;
 		this._handleSelectionChange = this._handleSelectionChange.bind(this);
@@ -282,6 +285,8 @@ export class PDFNativeTextSelection {
 		}
 		this._ownsSelection = false;
 		this._lastValidSelection = null;
+		this._lastAcceptedSelection = null;
+		this._rejectedFocus = null;
 		this._setRootState(this._enabled, false);
 		this._clearReaderSelection();
 	}
@@ -314,7 +319,7 @@ export class PDFNativeTextSelection {
 	}
 
 	_handleSelectionChange() {
-		if (this._restoreTransientHandleSelection()) {
+		if (this._restoreTransientHandleSelection() || this._restoreJumpedSelection()) {
 			return;
 		}
 		this.scheduleSync();
@@ -410,6 +415,82 @@ export class PDFNativeTextSelection {
 		catch (e) {
 			return false;
 		}
+	}
+
+	// Undo a selection jump caused by dragging over a gap between spans
+	// (see isSelectionFocusJump)
+	_restoreJumpedSelection() {
+		let selection = this._win.getSelection();
+		if (!this._enabled
+				|| selection?.rangeCount !== 1
+				|| selection.isCollapsed
+				|| !getTextLayer(selection.anchorNode, this._win)) {
+			this._lastAcceptedSelection = null;
+			this._rejectedFocus = null;
+			return false;
+		}
+		let current = {
+			anchorNode: selection.anchorNode,
+			anchorOffset: selection.anchorOffset,
+			focusNode: selection.focusNode,
+			focusOffset: selection.focusOffset
+		};
+		let last = this._lastAcceptedSelection;
+		if (!last
+				|| current.anchorNode !== last.anchorNode
+				|| current.anchorOffset !== last.anchorOffset
+				|| !last.focusNode.isConnected) {
+			this._lastAcceptedSelection = current;
+			this._rejectedFocus = null;
+			return false;
+		}
+		if (current.focusNode === last.focusNode && current.focusOffset === last.focusOffset) {
+			return false;
+		}
+		let focusRect = this._getCaretRect(selection.focusNode, selection.focusOffset);
+		let lastFocusRect = this._getCaretRect(last.focusNode, last.focusOffset);
+		if (!focusRect || !lastFocusRect) {
+			this._lastAcceptedSelection = current;
+			return false;
+		}
+		let rejected = this._rejectedFocus;
+		let focusRepeatsRejected = !!rejected
+			&& rejected.node === selection.focusNode
+			&& rejected.offset === selection.focusOffset;
+		if (!isSelectionFocusJump(focusRect, lastFocusRect, focusRepeatsRejected, !!rejected)) {
+			this._lastAcceptedSelection = current;
+			this._rejectedFocus = null;
+			return false;
+		}
+		this._rejectedFocus = { node: selection.focusNode, offset: selection.focusOffset };
+		try {
+			selection.setBaseAndExtent(
+				last.anchorNode,
+				last.anchorOffset,
+				last.focusNode,
+				last.focusOffset
+			);
+			return true;
+		}
+		catch (e) {
+			return false;
+		}
+	}
+
+	_getCaretRect(node, offset) {
+		let range = this._win.document.createRange();
+		try {
+			range.setStart(node, offset);
+		}
+		catch (e) {
+			return null;
+		}
+		let rect = range.getClientRects()[0];
+		if (rect?.height) {
+			return rect;
+		}
+		let element = node.nodeType === this._win.Node.TEXT_NODE ? node.parentElement : node;
+		return element?.getBoundingClientRect() || null;
 	}
 
 	_getSelectionInfo() {

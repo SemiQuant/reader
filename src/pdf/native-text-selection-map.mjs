@@ -166,3 +166,24 @@ export function getMatchingSelectionRanges(selectionText, mappedRanges, getRange
 		? fallbackRanges
 		: null;
 }
+
+// While a touch drag (long-press drag or handle drag) extends the selection,
+// each update moves the focus by a fraction of a line. When the finger is over
+// a gap between text layer spans, Chromium hit-tests the text layer itself and
+// moves the focus to the start or end of the page's text instead, which jumps
+// the selection by paragraphs. Such a jump moves the focus by many lines in
+// a single update and repeats the same position while the finger stays over
+// the gap. A far move to a different position than the rejected one is a real
+// fast drag and is accepted.
+export const MAX_FOCUS_STEP_LINES = 3;
+
+export function isSelectionFocusJump(focusRect, lastFocusRect, focusRepeatsRejected, hasRejected) {
+	if (hasRejected && !focusRepeatsRejected) {
+		return false;
+	}
+	let lineHeight = Math.max(lastFocusRect.bottom - lastFocusRect.top, 1);
+	let distance = Math.abs(
+		(focusRect.top + focusRect.bottom) / 2 - (lastFocusRect.top + lastFocusRect.bottom) / 2
+	);
+	return distance > MAX_FOCUS_STEP_LINES * lineHeight;
+}
