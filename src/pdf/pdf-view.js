@@ -339,11 +339,18 @@ class PDFView {
 				else {
 					this._init();
 				}
+				let openArgs = { password: this._password };
+				// PDF.js disables ImageDecoder in Chromium because of its JPEG/BMP bugs, but detects
+				// Chromium via `window.chrome`, which Android WebView doesn't define. Drawing the
+				// decoded VideoFrames crashes the WebView renderer on some image-heavy PDFs
+				if (navigator.userAgent.includes('Chrome/')) {
+					openArgs.isImageDecoderSupported = false;
+				}
 				if (options.data.buf) {
-					this._iframeWindow.PDFViewerApplication.open({ data: options.data.buf, password: this._password });
+					this._iframeWindow.PDFViewerApplication.open({ data: options.data.buf, ...openArgs });
 				}
 				else {
-					this._iframeWindow.PDFViewerApplication.open({ url: options.data.url, password: this._password });
+					this._iframeWindow.PDFViewerApplication.open({ url: options.data.url, ...openArgs });
 				}
 				if (this._iframeWindow.PDFViewerApplication.pdfLoadingTask) {
 					this._iframeWindow.PDFViewerApplication.pdfLoadingTask.onPassword = handlePasswordRequest;
