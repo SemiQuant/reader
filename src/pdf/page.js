@@ -36,14 +36,18 @@ function round(value) {
 	return Math.round(value * 100) / 100;
 }
 
+function isTextColorOverlay(overlay) {
+	return overlay.type === 'citation' || overlay.type === 'internal-link' && overlay.source === 'matched';
+}
+
 // Renders the overlay (annotations, selection, find results, etc.) for a single
 // page as DOM elements positioned over the pdf.js page canvas, instead of
-// painting into the canvas. The canvas always contains pristine pdf.js output,
-// so no snapshot of it is ever needed, halving the memory cost of a rendered
-// page. Tint-like content that previously blended with page pixels through
-// globalCompositeOperation uses the equivalent mix-blend-mode, and everything
-// else was drawn with source-over compositing, which produces identical pixels
-// when drawn on a transparent layer above the canvas.
+// painting into the canvas. The canvas contains pdf.js output, including any
+// citation text coloring, so no snapshot is needed. Tint-like content that
+// previously blended with page pixels through globalCompositeOperation uses
+// the equivalent mix-blend-mode, and everything else was drawn with source-over
+// compositing, which produces identical pixels when drawn on a transparent
+// layer above the canvas.
 //
 // The overlay is described by a display list: a flat array of primitives in
 // paint order. Rect primitives become divs (they may need mix-blend-mode, which
@@ -58,6 +62,7 @@ export default class Page {
 		this._originalPage = originalPage;
 		this._pageIndex = originalPage.id - 1;
 		this._lastSignature = null;
+		this._inkPathCache = new WeakMap();
 	}
 
 	get pageIndex() {
@@ -257,21 +262,29 @@ export default class Page {
 		});
 	}
 
-	_pushInk(items, annotation) {
-		let position = this._p2v(annotation.position);
-		let d = '';
-		for (let path of position.paths) {
-			for (let i = 0; i < path.length - 1; i += 2) {
-				let x = round(path[i]);
-				let y = round(path[i + 1]);
-				d += (i === 0 ? `M${x} ${y}` : '') + `L${x} ${y}`;
+	_pushInk(items, annotation, cache = false) {
+		let { position } = annotation;
+		let transform = this._transform;
+		let cached = cache && this._inkPathCache.get(position);
+		let d = cached?.d;
+		if (!cached || !cached.transform.every((value, i) => value === transform[i])) {
+			d = '';
+			for (let path of this._p2v(position).paths) {
+				for (let i = 0; i < path.length - 1; i += 2) {
+					let x = round(path[i]);
+					let y = round(path[i + 1]);
+					d += (i === 0 ? `M${x} ${y}` : '') + `L${x} ${y}`;
+				}
+			}
+			if (cache) {
+				this._inkPathCache.set(position, { transform: transform.slice(), d });
 			}
 		}
 		items.push({
 			kind: 'path',
 			d,
 			stroke: darkenHex(annotation.color, DARKEN_INK_AND_TEXT_COLOR),
-			strokeWidth: round(position.width),
+			strokeWidth: round(position.width * this._scale),
 			cap: 'round',
 			join: 'round'
 		});
@@ -349,7 +362,36 @@ export default class Page {
 		}
 	}
 
-	// Citation and matched internal-link overlay tints
+	// Citation and matched internal-link text colors, with overlay tints for
+	// regions where PDF.js cannot safely recolor text.
+	static getTextColorRegions(pageData, pageIndex) {
+		if (pageData?.semanticFlowRevision === undefined) {
+			return null;
+		}
+		let regions = [];
+		for (let overlay of pageData.overlays) {
+			if (!isTextColorOverlay(overlay)) {
+				continue;
+			}
+			let { position } = overlay;
+			let rects = position.pageIndex === pageIndex
+				? position.rects
+				: position.pageIndex + 1 === pageIndex ? position.nextPageRects : null;
+			for (let rect of rects || []) {
+				regions.push({ rect, color: '#245e91' });
+			}
+		}
+		return regions;
+	}
+
+	_updateTextColorRegions() {
+		let regions = this._layer._getPageTextColorRegions(this._originalPage);
+		// Keep existing colors until a new semantic generation is ready.
+		if (regions) {
+			this._originalPage.setTextColorRegions(regions);
+		}
+	}
+
 	_pushOverlays(items) {
 		let pageData = this._layer._pdfPages[this._pageIndex];
 		if (!pageData) {
@@ -362,7 +404,13 @@ export default class Page {
 			blend: dark ? 'lighten' : 'multiply'
 		};
 		for (let overlay of pageData.overlays) {
-			if (!(overlay.type === 'citation' || overlay.type === 'internal-link' && overlay.source === 'matched')) {
+			if (!isTextColorOverlay(overlay)) {
+				continue;
+			}
+			let rects = this._rectsForThisPage(overlay.position) || [];
+			if (rects.length && rects.every(rect => this._originalPage.coloredTextRegions.some(
+				region => region.rect.every((value, i) => value === rect[i])
+			))) {
 				continue;
 			}
 			this._pushPositionRects(items, overlay.position, style);
@@ -693,7 +741,8 @@ export default class Page {
 					this._pushInk(items, { ...annotation, position });
 				}
 				else {
-					this._pushInk(items, annotation);
+					// Completed positions are replaced on edits; live previews remain uncached.
+					this._pushInk(items, annotation, true);
 				}
 			}
 		}
@@ -952,6 +1001,7 @@ export default class Page {
 		if (!page.div || !page.viewport) {
 			return;
 		}
+		this._updateTextColorRegions();
 
 		this._renderTextAnnotations(this._layer._getPageAnnotations(this._pageIndex));
 
@@ -1053,8 +1103,8 @@ export default class Page {
 			this._drawNoteIconOnCanvas(ctx, annotation.color);
 		}
 		else if (annotation.type === 'image') {
-			// The page canvas contains pristine pdf.js output (the overlay is
-			// rendered in the DOM), so it can be sampled directly
+			// Sample the displayed page, without the DOM annotation overlay,
+			// for the image annotation's drag preview.
 			let sourceCanvas = this._originalPage.canvas;
 			if (sourceCanvas?.width) {
 				ctx.globalAlpha = 0.5;

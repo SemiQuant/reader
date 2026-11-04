@@ -71,6 +71,16 @@ function createClassList(...names) {
 	return { contains: name => values.has(name) };
 }
 
+// Use real view methods without running the browser-dependent constructor.
+function withPenState(view) {
+	return Object.assign(Object.create(PDFView.prototype), {
+		_options: { platform: 'android' },
+		_penActive: false,
+		_penExclusive: false,
+		_penActiveTimeout: null,
+	}, view);
+}
+
 function createNativeSelectionFixture() {
 	let root = createRoot();
 	let page = { dataset: { pageNumber: '1' } };
@@ -535,6 +545,9 @@ test('mobile PDF initialization installs native-selection and touch-transform ev
 
 	await PDFView.prototype._init.call(view);
 	assert.equal(view._nativeTextSelection instanceof PDFNativeTextSelection, true);
+	assert.equal(listeners.some(([type, options]) => type === 'touchstart' && options?.capture), true);
+	assert.equal(listeners.some(([type, options]) => type === 'pointerup' && options === true), true);
+	assert.equal(listeners.some(([type, options]) => type === 'pointercancel' && options === true), true);
 	assert.equal(listeners.some(([type]) => type === 'touchmove'), true);
 	assert.equal(listeners.some(([type]) => type === 'touchend'), true);
 	assert.equal(listeners.some(([type]) => type === 'lostpointercapture'), true);
@@ -641,7 +654,7 @@ test('PDF text-layer and annotation selection changes stay synchronized with nat
 function createPointerView(platform = 'android', annotation = { id: 'annotation', type: 'highlight' }) {
 	let selected = [];
 	let currentPosition = { pageIndex: 0, rects: [[10, 10, 11, 11]] };
-	let view = {
+	let view = withPenState({
 		_options: { platform },
 		_tool: { type: 'pointer' },
 		_nativeTextSelection: null,
@@ -679,7 +692,7 @@ function createPointerView(platform = 'android', annotation = { id: 'annotation'
 		_render() {},
 		_updateViewStats() {},
 		updateCursor() {},
-	};
+	});
 	return {
 		selected,
 		setPosition: position => currentPosition = position,
@@ -1363,6 +1376,21 @@ test('Text selection extends to where a dragging pointer is released', () => {
 	assert.deepEqual(added.map(x => x.text), ['abcde']);
 });
 
+test('pen contact cancels a pending Android backdrop or edge tap', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let { view } = createPointerView();
+	view._iframeWindow.setTimeout = setTimeout;
+	view._iframeWindow.clearTimeout = clearTimeout;
+	let resolved = 0;
+	view._resolveBackdropTap = () => resolved++;
+	PDFView.prototype._scheduleBackdropTap.call(view, createPointerEvent('touch'), 'next');
+	assert.notEqual(view._pendingBackdropTap, null);
+	PDFView.prototype._handlePointerDown.call(view, createPointerEvent('pen'));
+	assert.equal(view._pendingBackdropTap, null);
+	t.mock.timers.tick(300);
+	assert.equal(resolved, 0);
+});
+
 test('Android edge taps tolerate boundary drift and use the delayed pointer path', (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
 	let fixture = createPointerView();
@@ -1610,7 +1638,7 @@ test('Android annotation tools claim touch input without changing pointer or han
 	let root = createRoot();
 	let switchedTools = [];
 	let nativeUpdates = 0;
-	let view = {
+	let view = withPenState({
 		_options: { platform: 'android' },
 		_tool: { type: 'pointer' },
 		_iframeWindow: {
@@ -1622,7 +1650,7 @@ test('Android annotation tools claim touch input without changing pointer or han
 		_nativeTextSelection: { updateEnabledState: () => nativeUpdates++ },
 		_textAnnotationFocused: () => false,
 		updateCursor() {},
-	};
+	});
 
 	PDFView.prototype.setTool.call(view, { type: 'highlight' });
 	assert.equal(root.hasAttribute('data-android-annotation-tool'), true);
@@ -1641,7 +1669,7 @@ test('Android annotation tools claim touch input without changing pointer or han
 test('changing Android tools finishes an active text editor exactly once', () => {
 	let root = createRoot();
 	let finishes = 0;
-	let view = {
+	let view = withPenState({
 		_options: { platform: 'android' },
 		_tool: { type: 'pointer' },
 		_iframeWindow: {
@@ -1652,7 +1680,7 @@ test('changing Android tools finishes an active text editor exactly once', () =>
 		_textAnnotationFocused: () => true,
 		finishTextAnnotationEditing: () => finishes++,
 		updateCursor() {},
-	};
+	});
 
 	PDFView.prototype.setTool.call(view, { type: 'highlight' });
 	PDFView.prototype.setTool.call(view, { type: 'highlight' });
@@ -1672,7 +1700,7 @@ test('native touch-end handoff preserves scrolling and active transforms keep ap
 		},
 		_clearPointerAction: () => cleared++,
 	};
-	let event = { cancelable: true, preventDefault: () => prevented++ };
+	let event = { cancelable: true, touches: [], preventDefault: () => prevented++ };
 
 	PDFView.prototype._handleTouchEnd.call(view, event);
 	assert.equal(cleared, 1);
@@ -1689,6 +1717,7 @@ test('native touch-end handoff preserves scrolling and active transforms keep ap
 	view._pointerDownTriggered = true;
 	PDFView.prototype._handleTouchEnd.call(view, {
 		cancelable: false,
+		touches: [],
 		preventDefault: () => assert.fail('non-cancelable scrolling must not be interrupted'),
 	});
 	assert.equal(view._pointerDownTriggered, false);
@@ -1698,7 +1727,7 @@ test('native-selection gesture deferral leaves touch move and pointer-up to the 
 	let prevented = 0;
 	let cleared = 0;
 	let pendingTapClears = 0;
-	let view = {
+	let view = withPenState({
 		_nativeTextSelection: {
 			enabled: true,
 			shouldDeferEvent: () => true,
@@ -1709,7 +1738,7 @@ test('native-selection gesture deferral leaves touch move and pointer-up to the 
 		_pointerDownTap: { doubleTap: true },
 		_clearPendingBackdropTap: () => pendingTapClears++,
 		_clearPointerAction: () => cleared++,
-	};
+	});
 	let event = {
 		target: { id: 'page' },
 		preventDefault: () => prevented++,
@@ -1734,7 +1763,7 @@ test('interrupted Android annotation transforms release pointer capture and rese
 		hasPointerCapture: () => true,
 		releasePointerCapture: pointerID => released.push(pointerID),
 	};
-	let view = {
+	let view = withPenState({
 		_touchTransform: { pointerID: 7, target },
 		_nativeTextSelection: null,
 		_dragging: false,
@@ -1746,7 +1775,7 @@ test('interrupted Android annotation transforms release pointer capture and rese
 		_render: () => renders++,
 		_releaseTouchTransform: PDFView.prototype._releaseTouchTransform,
 		_handlePointerCancel: PDFView.prototype._handlePointerCancel,
-	};
+	});
 
 	PDFView.prototype._handleTouchTransformInterrupted.call(view, { pointerId: 8 });
 	assert.equal(view._touchTransform.pointerID, 7);
@@ -1758,6 +1787,245 @@ test('interrupted Android annotation transforms release pointer capture and rese
 	assert.equal(view._pointerDownTriggered, false);
 	assert.equal(pendingTapClears, 1);
 	assert.equal(renders, 1);
+});
+
+test('a hovering or touching pen is tracked only while an annotation tool is active', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let root = createRoot();
+	let view = withPenState({
+		_options: { platform: 'android' },
+		_tool: { type: 'pointer' },
+		_iframeWindow: {
+			PDFViewerApplication: { pdfCursorTools: { switchTool() {} } },
+			document: { documentElement: root },
+		},
+		_nativeTextSelection: null,
+		_textAnnotationFocused: () => false,
+		updateCursor() {},
+	});
+
+	PDFView.prototype._handlePenSignal.call(view, { pointerType: 'pen' });
+	assert.equal(view._isPenInUse(), false);
+
+	PDFView.prototype.setTool.call(view, { type: 'highlight' });
+	PDFView.prototype._handlePenSignal.call(view, { pointerType: 'touch' });
+	assert.equal(view._isPenInUse(), false);
+	PDFView.prototype._handlePenSignal.call(view, { pointerType: 'pen' });
+	assert.equal(view._isPenInUse(), true);
+	assert.equal(root.hasAttribute('data-pen-active'), true);
+
+	t.mock.timers.tick(5 * 60 * 1000);
+	assert.equal(view._isPenInUse(), false);
+	assert.equal(root.hasAttribute('data-pen-active'), false);
+
+	PDFView.prototype._handlePenSignal.call(view, { pointerType: 'pen' });
+	PDFView.prototype.setTool.call(view, { type: 'pointer' });
+	assert.equal(view._isPenInUse(), false);
+	assert.equal(root.hasAttribute('data-pen-active'), false);
+});
+
+test('while a pen is in use fingers get no tool actions but still select annotations like the pen', () => {
+	let annotation = { id: 'annotation', type: 'highlight', position: { pageIndex: 0, rects: [[0, 0, 10, 10]] } };
+	let position = { pageIndex: 0, rects: [[5, 5, 5, 5]] };
+	let selectable = [];
+	let view = withPenState({
+		_readOnly: false,
+		_tool: { type: 'highlight' },
+		_selectionRanges: [],
+		getSelectedAnnotations: () => [],
+		getSelectableAnnotations: () => selectable,
+	});
+	let getAction = pointerType => PDFView.prototype.getActionAtPosition.call(
+		view, position, { pointerType, detail: 1 }
+	);
+
+	assert.equal(getAction('touch').action.type, 'selectText');
+	view._penActive = true;
+	assert.equal(getAction('touch').action.type, 'none');
+	assert.equal(getAction('pen').action.type, 'selectText');
+	for (let type of ['ink', 'eraser', 'note', 'text', 'image']) {
+		view._tool = { type };
+		assert.equal(getAction('touch').action.type, 'none', type);
+		assert.notEqual(getAction('pen').action.type, 'none', type);
+	}
+
+	view._tool = { type: 'highlight' };
+	selectable = [annotation];
+	for (let pointerType of ['touch', 'pen']) {
+		let { action, selectAnnotations } = getAction(pointerType);
+		assert.equal(action.type, 'drag', pointerType);
+		assert.deepEqual(selectAnnotations, [annotation], pointerType);
+	}
+});
+
+test('web pen settings preserve finger annotation input', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let view = withPenState({
+		_options: { platform: 'web' },
+		_tool: { type: 'ink' },
+	});
+	PDFView.prototype.setPenActive.call(view, true);
+	PDFView.prototype.setPenExclusive.call(view, true);
+	assert.equal(view._isPenInUse(), false);
+	assert.equal(PDFView.prototype.getActionAtPosition.call(view, {}, { pointerType: 'touch' }).action.type, 'ink');
+});
+
+test('a swallowed pen release is cancelled without touching a completed or newer action', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let { view } = createPointerView();
+	let pen = { ...createPointerEvent('pen'), pointerId: 2 };
+	let start = () => {
+		view._pointerDownTap = { pointerType: 'pen', pointerId: 2 };
+		view._pointerDownTriggered = true;
+		view.pointerDownPosition = view.pointerEventToPosition(pen);
+		view.action = { type: 'none' };
+	};
+	start();
+	PDFView.prototype._handlePenPointerRelease.call(view, pen);
+	assert.notEqual(view.action, null);
+	t.mock.timers.tick(0);
+	assert.equal(view.action, null);
+	assert.equal(view._pointerDownTriggered, false);
+
+	start();
+	PDFView.prototype._handlePenPointerRelease.call(view, pen);
+	PDFView.prototype._handlePointerUp.call(view, pen);
+	t.mock.timers.tick(0);
+	assert.equal(view._pointerDownTap, null);
+	assert.equal(view.action, null);
+
+	start();
+	PDFView.prototype._handlePenPointerRelease.call(view, pen);
+	start();
+	let nextTap = view._pointerDownTap;
+	t.mock.timers.tick(0);
+	assert.equal(view._pointerDownTap, nextTap);
+	assert.equal(view._pointerDownTriggered, true);
+});
+
+test('a new mouse or pen contact recovers a missing pen release without accepting palm or compatibility events', () => {
+	for (let [pointerType, pointerId] of [['mouse', 1], ['pen', 2], ['pen', 3]]) {
+		let { view } = createPointerView('zotero');
+		let pen = { ...createPointerEvent('pen'), type: 'pointerdown', pointerId: 2 };
+		view._handlePointerDown(pen);
+		let previousTap = view._pointerDownTap;
+		view._handlePointerDown({ ...createPointerEvent('touch'), type: 'pointerdown' });
+		view._handlePointerDown({ ...createPointerEvent(), type: 'mousedown', pointerType: undefined, pointerId: undefined });
+		assert.equal(view._pointerDownTap, previousTap);
+
+		let contact = { ...createPointerEvent(pointerType), type: 'pointerdown', pointerId };
+		view._handlePointerDown(contact);
+		assert.notEqual(view._pointerDownTap, previousTap, `${pointerType} ${pointerId}`);
+		if (pointerType === 'mouse') {
+			assert.equal(view.action, null);
+			view._handlePointerDown({ ...contact, type: 'mousedown', pointerType: undefined, pointerId: undefined });
+		}
+		assert.equal(view._pointerDownTriggered, true);
+		view._handlePointerUp(contact);
+		assert.equal(view._pointerDownTap, null);
+		assert.equal(view.action, null);
+	}
+});
+
+test('only a pen-owned action keeps touchstart away from PDF.js pinch handling', () => {
+	let stopped = 0;
+	let view = { _penActive: true };
+	let start = () => PDFView.prototype._handleTouchStart.call(view, { stopPropagation: () => stopped++ });
+	start();
+	view._pointerDownTap = { pointerType: 'touch' };
+	start();
+	assert.equal(stopped, 0);
+	view._pointerDownTap = { pointerType: 'pen' };
+	start();
+	assert.equal(stopped, 1);
+});
+
+test('palm moves cannot replace queued pen moves, and finger-only input keeps its release handling', () => {
+	let queued = [];
+	let { view } = createPointerView();
+	let pen = { ...createPointerEvent('pen'), pointerId: 2 };
+	let palm = createPointerEvent('touch');
+	view._pointerDownTap = { pointerId: pen.pointerId, pointerType: 'pen' };
+	view._handlePointerMoveThrottled = event => queued.push(event);
+	PDFView.prototype._handlePointerMove.call(view, pen);
+	PDFView.prototype._handlePointerMove.call(view, palm);
+	assert.deepEqual(queued, [pen]);
+
+	view._pointerDownTap = { pointerId: 2, pointerType: 'touch' };
+	view._pointerDownTriggered = true;
+	PDFView.prototype._handlePointerMove.call(view, palm);
+	assert.deepEqual(queued, [pen, palm]);
+	PDFView.prototype._handlePointerUp.call(view, palm);
+	assert.equal(view._pointerDownTap, null);
+	assert.equal(view._pointerDownTriggered, false);
+});
+
+test('a palm cannot end or cancel the action of a pen, and a pen takes over from a palm', (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let createFixture = () => {
+		let { view } = createPointerView();
+		view._tool = { type: 'highlight' };
+		view._iframeWindow.document = { documentElement: createRoot() };
+		return view;
+	};
+	let pen = { ...createPointerEvent('pen'), pointerId: 2 };
+	let palm = { ...createPointerEvent('touch'), pointerId: 1 };
+
+	let view = createFixture();
+	PDFView.prototype._handlePointerDown.call(view, pen);
+	assert.equal(view._pointerDownTap.pointerId, 2);
+	assert.equal(view._isPenInUse(), true);
+	PDFView.prototype._handlePointerDown.call(view, palm);
+	PDFView.prototype._handlePointerUp.call(view, palm);
+	PDFView.prototype._handlePointerCancel.call(view, palm);
+	PDFView.prototype._handleTouchEnd.call(view, { touches: [], cancelable: false });
+	PDFView.prototype._handlePointerDown.call(view, palm);
+	assert.equal(view._pointerDownTap.pointerId, 2);
+	assert.notEqual(view.action, null);
+	assert.equal(view._pointerDownTriggered, true);
+	PDFView.prototype._handlePointerUp.call(view, pen);
+	assert.equal(view._pointerDownTap, null);
+	assert.equal(view.action, null);
+
+	view = createFixture();
+	PDFView.prototype._handlePointerDown.call(view, palm);
+	assert.equal(view._pointerDownTap.pointerType, 'touch');
+	PDFView.prototype._handlePointerDown.call(view, pen);
+	assert.equal(view._pointerDownTap.pointerId, 2);
+	PDFView.prototype._handlePointerUp.call(view, palm);
+	assert.equal(view._pointerDownTap.pointerId, 2);
+	assert.notEqual(view.action, null);
+});
+
+test('fingers are left to scroll while a pen is in use, but a pen stroke keeps owning touch movement', () => {
+	let prevented = 0;
+	let view = withPenState({
+		_nativeTextSelection: null,
+		_tool: { type: 'highlight' },
+		_touchTransform: null,
+		_pointerDownTap: { pointerType: 'touch' },
+	});
+	let event = { target: { id: 'page' }, preventDefault: () => prevented++ };
+
+	PDFView.prototype._handleTouchMove.call(view, event);
+	assert.equal(prevented, 1);
+
+	view._penActive = true;
+	PDFView.prototype._handleTouchMove.call(view, event);
+	assert.equal(prevented, 1);
+
+	view._pointerDownTap = { pointerType: 'pen' };
+	PDFView.prototype._handleTouchMove.call(view, event);
+	assert.equal(prevented, 2);
+});
+
+test('a palm lifting while another touch remains does not end the pointer action', () => {
+	let view = { _touchTransform: null, _pointerDownTriggered: true, _nativeTextSelection: null };
+
+	PDFView.prototype._handleTouchEnd.call(view, { cancelable: true, touches: [{}], preventDefault() {} });
+	assert.equal(view._pointerDownTriggered, true);
+	PDFView.prototype._handleTouchEnd.call(view, { cancelable: true, touches: [], preventDefault() {} });
+	assert.equal(view._pointerDownTriggered, false);
 });
 
 test('native selection keeps keyboard range movement in the browser and invalid copies untouched', () => {

@@ -19,7 +19,6 @@ import {
 	applyTransform,
 	calculateScale,
 	distanceBetweenRects,
-	fitRectIntoRect,
 	getAxialAlignedBoundingBox,
 	getBoundingBox,
 	getClosestObject,
@@ -59,8 +58,7 @@ import {
 	A11Y_VIRT_CURSOR_DEBOUNCE_LENGTH,
 	MIN_IMAGE_ANNOTATION_SIZE,
 	MIN_TEXT_ANNOTATION_WIDTH,
-	PDF_NOTE_DIMENSIONS,
-	PDF_READING_MODE_CROP_DISPLAY_SCALE
+	PDF_NOTE_DIMENSIONS
 } from '../common/defines';
 import { ReadAloudJumpButton } from '../common/read-aloud/jump-button';
 import PDFRenderer from './pdf-renderer';
@@ -70,7 +68,7 @@ import { adjustTextAnnotationPosition } from './lib/text-annotation';
 import { applyTransformationMatrixToInkPosition, eraseInk, smoothPath } from './lib/path';
 import { History } from '../common/lib/history';
 import { getPageBlockSpan } from '../../structured-document-text/src/pages';
-import { getBlockNodeByRef } from '../common/sdt/position-mapper';
+import { createSDTBlockCropProvider } from './lib/sdt-block-crops';
 import { PDFNativeTextSelection } from './native-text-selection';
 import { PDFDocumentData } from './pdf-document-data.mjs';
 import { PDFSearchController } from './pdf-search-controller.mjs';
@@ -103,7 +101,6 @@ import {
 // 2012-era 1x displays; re-rendering a trimmed page takes ~30-70 ms, the same
 // cost as scrolling to any unbuffered page
 const PAGE_BUFFER_KEEP_RECENT = 2;
-const CSS_UNITS = 96 / 72;
 const PAGE_TURN_TAP_MARGIN_FRACTION = 0.2;
 const PAGE_TURN_TAP_MAX_MARGIN_PX = 96;
 const PAGE_TURN_TAP_AXIS_TOLERANCE_PX = 10;
@@ -113,6 +110,9 @@ const WRAPPED_SCROLL_MODE = 2;
 // Pages rendered to detect the content area, and their render width in pixels
 const CONTENT_FIT_SAMPLE_PAGES = 8;
 const CONTENT_FIT_SAMPLE_WIDTH = 400;
+// There's no way to detect whether a stylus is physically connected, so a pen
+// is treated as in use for this long after it was last seen (same as dom-view)
+const PEN_ACTIVE_TIMEOUT = 5 * 60 * 1000;
 
 class PDFView {
 	constructor(options) {
@@ -184,6 +184,9 @@ class PDFView {
 		this._scrolling = false;
 		this._dragging = false;
 		this._touchTransform = null;
+		this._penActive = options.penActive ?? false;
+		this._penActiveTimeout = null;
+		this._penExclusive = options.penExclusive ?? false;
 		this._readAloudPositionLocked = true;
 		this._readAloudScrolling = false;
 
@@ -302,6 +305,7 @@ class PDFView {
 			this._updateColorScheme();
 			let root = this._iframeWindow.document.documentElement;
 			root.toggleAttribute('data-mobile-reader', !!this._mobile);
+			this._updatePenActiveState();
 			// This is necessary to make sure this is called after webviewerloaded
 			setTimeout(() => {
 				if (this._destroyed) {
@@ -328,6 +332,7 @@ class PDFView {
 				}
 				setOptions();
 				this._iframeWindow.onDestroyPage = this._handlePageDestroy.bind(this);
+				this._iframeWindow.getPageTextColorRegions = this._getPageTextColorRegions.bind(this);
 				this._iframeWindow.PDFViewerApplication.onPassword = handlePasswordRequest;
 				if (this._preview) {
 					// Necessary for view stats update
@@ -439,12 +444,18 @@ class PDFView {
 		this._iframeWindow.addEventListener('pointerdown', this._handlePointerDown.bind(this), true);
 		// mousedown event is necessary to get event.detail, but for touch pointerdown is necessary
 		this._iframeWindow.addEventListener('mousedown', this._handlePointerDown.bind(this), true);
+		this._iframeWindow.addEventListener('touchstart', this._handleTouchStart.bind(this), { capture: true, passive: true });
 		// Touch events are passive by default
 		this._iframeWindow.addEventListener('touchmove', this._handleTouchMove.bind(this), { passive: false });
 		this._iframeWindow.addEventListener('touchend', this._handleTouchEnd.bind(this), { passive: false });
+		// A hovering pen is detected before it touches the screen, so a palm landing
+		// after it is already treated as a finger that shouldn't annotate
+		this._iframeWindow.addEventListener('pointermove', this._handlePenSignal.bind(this), { capture: true, passive: true });
 		this._iframeWindow.addEventListener('pointermove', this._handlePointerMove.bind(this), { passive: true });
 		this._iframeWindow.addEventListener('pointerup', this._handlePointerUp.bind(this));
 		this._iframeWindow.addEventListener('pointercancel', this._handlePointerCancel.bind(this));
+		this._iframeWindow.addEventListener('pointerup', this._handlePenPointerRelease.bind(this), true);
+		this._iframeWindow.addEventListener('pointercancel', this._handlePenPointerRelease.bind(this), true);
 		this._iframeWindow.addEventListener('lostpointercapture', this._handleTouchTransformInterrupted.bind(this));
 		this._iframeWindow.addEventListener('resize', this._handleTouchTransformInterrupted.bind(this));
 		this._iframeWindow.addEventListener('resize', this._handleContentFitResize.bind(this));
@@ -796,6 +807,14 @@ class PDFView {
 		}
 	}
 
+	_getPageTextColorRegions(originalPage) {
+		if (this._destroyed || this._preview) {
+			return [];
+		}
+		let pageIndex = originalPage.id - 1;
+		return Page.getTextColorRegions(this._pdfPages[pageIndex], pageIndex);
+	}
+
 	async _handlePageRendered(event) {
 		if (this._destroyed) {
 			return;
@@ -875,84 +894,11 @@ class PDFView {
 		return blockIndex === null ? null : { href: '#sdt-' + blockIndex };
 	}
 
-	// Build a per-view crop provider. All crop geometry is registered
-	// synchronously before SDTView starts rendering, so crops on the same PDF
-	// page can share one lazy render promise.
 	createSDTBlockCropProvider(sdtData) {
-		let batches = new Map();
-		return blockRef => this._getSDTBlockCropGeometry(sdtData, blockRef).map((crop) => {
-			let batch = batches.get(crop.pageIndex);
-			if (!batch) {
-				batch = { rects: [], promise: null };
-				batches.set(crop.pageIndex, batch);
-			}
-			let index = batch.rects.push(crop.rect) - 1;
-			return {
-				displayWidth: crop.displayWidth,
-				displayHeight: crop.displayHeight,
-				render: () => {
-					batch.promise ??= this._pdfRenderer.renderRegionCrops(
-						crop.pageIndex,
-						batch.rects.slice()
-					);
-					return batch.promise.then(images => images[index]);
-				},
-			};
-		});
-	}
-
-	// Describe an SDT block's page crops without loading PDF pages.
-	_getSDTBlockCropGeometry(sdtData, blockRef) {
-		let block = getBlockNodeByRef(sdtData.content, blockRef);
-		let byPage = new Map();
-		for (let rect of block?.anchor?.pageRects ?? []) {
-			if (!Array.isArray(rect) || rect.length !== 5 || !rect.every(Number.isFinite)) {
-				return [];
-			}
-			let [pageIndex, x1, y1, x2, y2] = rect;
-			let region = byPage.get(pageIndex);
-			if (region) {
-				region[0] = Math.min(region[0], x1);
-				region[1] = Math.min(region[1], y1);
-				region[2] = Math.max(region[2], x2);
-				region[3] = Math.max(region[3], y2);
-			}
-			else {
-				byPage.set(pageIndex, [x1, y1, x2, y2]);
-			}
-		}
-
-		let crops = [];
-		for (let [pageIndex, sourceRect] of [...byPage].sort((a, b) => a[0] - b[0])) {
-			let page = sdtData.catalog.pages[pageIndex];
-			let viewRect = page?.viewRect;
-			if (!Array.isArray(viewRect)
-					|| viewRect.length !== 4
-					|| !viewRect.every(Number.isFinite)) {
-				return [];
-			}
-			let rect = fitRectIntoRect(sourceRect, viewRect);
-			let width = rect[2] - rect[0];
-			let height = rect[3] - rect[1];
-			let rotation = page.rotation ?? 0;
-			let userUnit = page.userUnit ?? 1;
-			if (!(width > 0) || !(height > 0)
-					|| ![0, 90, 180, 270].includes(rotation)
-					|| !Number.isFinite(userUnit) || !(userUnit > 0)) {
-				return [];
-			}
-			if (rotation === 90 || rotation === 270) {
-				[width, height] = [height, width];
-			}
-			let displayScale = CSS_UNITS * PDF_READING_MODE_CROP_DISPLAY_SCALE * userUnit;
-			crops.push({
-				pageIndex,
-				rect,
-				displayWidth: width * displayScale,
-				displayHeight: height * displayScale,
-			});
-		}
-		return crops;
+		return createSDTBlockCropProvider(
+			sdtData,
+			(pageIndex, rects) => this._pdfRenderer.renderRegionCrops(pageIndex, rects)
+		);
 	}
 
 	// Top-level SDT block index for the first non-excluded block whose
@@ -1225,6 +1171,7 @@ class PDFView {
 		this._overlayPopupDelayer.destroy();
 		this._nativeTextSelection?.destroy();
 		this._clearPendingBackdropTap();
+		clearTimeout(this._penActiveTimeout);
 	}
 
 	// Log once and disable a memory feature if the pdf.js fork stops exposing
@@ -1470,6 +1417,64 @@ class PDFView {
 		this._readOnly = readOnly;
 	}
 
+	setPenActive(penActive) {
+		if (penActive) {
+			this._markPenActive();
+		}
+		else {
+			this._clearPenActive();
+		}
+	}
+
+	setPenExclusive(penExclusive) {
+		this._penExclusive = penExclusive;
+		this._updatePenActiveState();
+	}
+
+	_isPenInUse() {
+		// Web annotation tools retain touch-action:none for iOS Safari.
+		return this._options.platform !== 'web' && (this._penActive || this._penExclusive);
+	}
+
+	// A pen only matters while annotating, so it isn't tracked with the pointer and hand tools
+	_isAnnotationToolActive() {
+		return !['pointer', 'hand'].includes(this._tool.type);
+	}
+
+	_markPenActive() {
+		this._penActive = true;
+		this._updatePenActiveState();
+		clearTimeout(this._penActiveTimeout);
+		this._penActiveTimeout = setTimeout(() => this._clearPenActive(), PEN_ACTIVE_TIMEOUT);
+	}
+
+	_clearPenActive() {
+		this._penActive = false;
+		clearTimeout(this._penActiveTimeout);
+		this._penActiveTimeout = null;
+		this._updatePenActiveState();
+	}
+
+	// Exposed to CSS, which can't tell a pen from a finger when choosing touch-action
+	_updatePenActiveState() {
+		this._iframeWindow?.document.documentElement.toggleAttribute('data-pen-active', this._isPenInUse());
+	}
+
+	_handlePenSignal(event) {
+		if (event.pointerType === 'pen' && this._isAnnotationToolActive()) {
+			this._markPenActive();
+		}
+	}
+
+	// A pointer other than the one that started the current pointer action, e.g. a palm
+	// resting on the screen while a pen is drawing
+	_isForeignPointer(event) {
+		let pointerDownTap = this._pointerDownTap;
+		return pointerDownTap?.pointerType === 'pen'
+			&& event?.pointerId !== undefined
+			&& event.pointerId !== pointerDownTap.pointerId;
+	}
+
 	setTool(tool) {
 		if (this._options.platform === 'android'
 			&& tool.type !== this._tool.type
@@ -1491,6 +1496,9 @@ class PDFView {
 			this._options.platform === 'android' && !['pointer', 'hand'].includes(tool.type)
 		);
 		this._tool = tool;
+		if (!this._isAnnotationToolActive()) {
+			this._clearPenActive();
+		}
 		this._nativeTextSelection?.updateEnabledState();
 		this.updateCursor();
 	}
@@ -3289,10 +3297,13 @@ class PDFView {
 		if (event.altKey) {
 			return { action: { type: 'selectText' }, selectAnnotations: [] };
 		}
-		if (this._tool.type === 'ink') {
+		// While a pen is in use, fingers (and palms) only scroll and select existing annotations,
+		// they don't use the active annotation tool
+		let touchWithPen = event.pointerType === 'touch' && this._isPenInUse();
+		if (this._tool.type === 'ink' && !touchWithPen) {
 			return { action: { type: 'ink' }, selectAnnotations: [] };
 		}
-		else if (this._tool.type === 'eraser') {
+		else if (this._tool.type === 'eraser' && !touchWithPen) {
 			return { action: { type: 'erase', annotations: new Map() }, selectAnnotations: [] };
 		}
 		if (this._selectionRanges.length && ![2, 3].includes(event.detail)) {
@@ -3350,6 +3361,9 @@ class PDFView {
 		}
 		else {
 			selectAnnotations = [];
+			if (touchWithPen) {
+				return { action: { type: 'none' }, selectAnnotations };
+			}
 			if (this._tool.type === 'note') {
 				action = { type: 'note' };
 			}
@@ -3473,6 +3487,19 @@ class PDFView {
 			event.preventDefault();
 			return;
 		}
+		// A fresh non-touch contact can recover a pen action whose release was lost.
+		// A pen's compatibility mousedown must not cancel its own action.
+		if (this._pointerDownTap?.pointerType === 'pen'
+				&& event.type === 'pointerdown'
+				&& (event.pointerType === 'mouse' || event.pointerType === 'pen')) {
+			this._clearPointerAction();
+			this._setSelectionRanges();
+			this._render();
+		}
+		if (event.pointerType === 'pen') {
+			this._clearPendingBackdropTap();
+			this._handlePenSignal(event);
+		}
 		let doubleTap = this._isDoubleTapCandidate(event);
 		if (this._nativeTextSelection?.handlePointerDown(event)) {
 			return;
@@ -3490,6 +3517,15 @@ class PDFView {
 		if (event.pointerType === 'mouse') {
 			return;
 		}
+		// A pen landing after a finger means that the finger was a palm, so drop
+		// whatever it started instead of letting it block the pen
+		if (this._pointerDownTriggered
+				&& event.pointerType === 'pen'
+				&& this._pointerDownTap?.pointerType === 'touch') {
+			this._clearPointerAction();
+			this._setSelectionRanges();
+			this._render();
+		}
 		if (this._pointerDownTriggered) {
 			return;
 		}
@@ -3503,6 +3539,8 @@ class PDFView {
 			x: event.clientX,
 			y: event.clientY,
 			button: event.button,
+			pointerId: event.pointerId,
+			pointerType: event.pointerType,
 			inViewerContainer: !!event.target.closest('#viewerContainer'),
 			hadSelection: !this._isSelectionCollapsed() || !!this._selectedAnnotationIDs.length,
 			doubleTap,
@@ -3715,13 +3753,36 @@ class PDFView {
 		this._render();
 	}
 
+	_handleTouchStart(event) {
+		// Keep PDF.js from treating a pen and palm as a two-finger pinch.
+		if (this._pointerDownTap?.pointerType === 'pen') {
+			event.stopPropagation();
+		}
+	}
+
+	_handlePenPointerRelease(event) {
+		let pointerDownTap = this._pointerDownTap;
+		if (pointerDownTap?.pointerType !== 'pen' || event.pointerId !== pointerDownTap.pointerId) {
+			return;
+		}
+		// PDF.js can swallow releases during a pinch. Let normal teardown run
+		// first, then cancel only if that same pen action is still active.
+		setTimeout(() => {
+			if (!this._destroyed && this._pointerDownTap === pointerDownTap) {
+				this._handlePointerCancel(event);
+			}
+		}, 0);
+	}
+
 	_handleTouchMove(event) {
 		if (this._nativeTextSelection?.shouldDeferEvent(event)) {
 			return;
 		}
 		if (
 			// Prevent default touch action (which is scroll) if any tool is enabled
+			// except for fingers while a pen is in use, which are left to scroll
 			this._tool.type !== 'pointer' && event.target.id !== 'viewer'
+				&& (!this._isPenInUse() || this._pointerDownTap?.pointerType === 'pen')
 			// Or a text selection action is triggered using a pen in the page (not the gray area)
 			|| this.action?.type === 'selectText'
 			// Or a selected annotation is being transformed by touch
@@ -3743,10 +3804,20 @@ class PDFView {
 		if (event.cancelable) {
 			event.preventDefault();
 		}
-		this._pointerDownTriggered = false;
+		// Keep live touch actions eligible for pen takeover. Pen contacts may
+		// be pointer-only, so leave their teardown to pointerup/cancel.
+		if (!event.touches.length && this._pointerDownTap?.pointerType !== 'pen') {
+			this._pointerDownTriggered = false;
+		}
 	}
 
-	_handlePointerMove = throttle((event) => {
+	_handlePointerMove(event) {
+		if (!this._isForeignPointer(event)) {
+			this._handlePointerMoveThrottled(event);
+		}
+	}
+
+	_handlePointerMoveThrottled = throttle((event) => {
 		if (this._nativeTextSelection?.shouldDeferEvent(event)) {
 			return;
 		}
@@ -3755,7 +3826,8 @@ class PDFView {
 		// when the highlight/underline tool is enabled
 		this._creationTimeout = null;
 
-		if (this._scrolling) {
+		// Ownership can change while this move is queued.
+		if (this._scrolling || this._isForeignPointer(event)) {
 			return;
 		}
 
@@ -4199,6 +4271,9 @@ class PDFView {
 			this._clearPointerAction();
 			return;
 		}
+		if (this._isForeignPointer(event)) {
+			return;
+		}
 		if (this._touchTransform && event.pointerId !== this._touchTransform.pointerID) {
 			return;
 		}
@@ -4435,11 +4510,15 @@ class PDFView {
 		this._updateViewStats();
 	}
 
-	_handlePointerCancel() {
+	_handlePointerCancel(event) {
 		this._nativeTextSelection?.handlePointerUp();
 		// Chrome cancels the pointer stream when a native drag operation
 		// starts, but the drag events keep driving the current action
 		if (this._dragging) {
+			return;
+		}
+		// Android cancels a palm touch when a pen lands, which mustn't cancel the pen's action
+		if (this._isForeignPointer(event)) {
 			return;
 		}
 		if (this._pointerDownTap?.doubleTap) {
