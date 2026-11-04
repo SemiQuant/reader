@@ -75,6 +75,7 @@ import { closestMathTeX } from "./lib/math";
 import { DEFAULT_REFLOWABLE_APPEARANCE, PageWidth, type ReflowableAppearance } from "./lib/appearance";
 import { ReadAloud } from "./lib/read-aloud";
 import { loadIFrameHTML } from "../../common/lib/iframe";
+import { getDisplayColor } from "../../common/display-colors.mjs";
 
 const PEN_ACTIVE_TIMEOUT = 5 * 60 * 1000;
 
@@ -761,7 +762,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 			let displayedAnnotation = {
 				id: annotation.id,
 				type: annotation.type,
-				color: annotation.color,
+				color: getDisplayColor(annotation.color),
 				sortIndex: annotation.sortIndex,
 				text: annotation.text,
 				comment: annotation.comment,
@@ -796,7 +797,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 				displayedAnnotations.push({
 					sourceID: this._draggingNoteAnnotation?.id,
 					type: this._previewAnnotation.type,
-					color: this._previewAnnotation.color,
+					color: getDisplayColor(this._previewAnnotation.color),
 					sortIndex: this._previewAnnotation.sortIndex,
 					text: this._previewAnnotation.text,
 					comment: this._previewAnnotation.comment,

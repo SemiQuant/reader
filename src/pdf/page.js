@@ -21,6 +21,7 @@ import {
 	READ_ALOUD_ACTIVE_SENTENCE_COLOR,
 	SELECTION_COLOR
 } from '../common/defines';
+import { getDisplayColor } from '../common/display-colors.mjs';
 import { getRectRotationOnText } from './selection';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -183,7 +184,7 @@ export default class Page {
 	_pushHighlight(items, annotation) {
 		let dark = this._layer._themeColorScheme === 'dark';
 		this._pushPositionRects(items, annotation.position, {
-			color: annotation.color,
+			color: getDisplayColor(annotation.color),
 			opacity: dark ? 0.3 : 0.5,
 			// Canvas used 'lighter' (additive) in dark mode and 'multiply' in light
 			blend: dark ? 'plus-lighter' : 'multiply'
@@ -197,7 +198,7 @@ export default class Page {
 		}
 		let dark = this._layer._themeColorScheme === 'dark';
 		let style = {
-			color: annotation.color,
+			color: getDisplayColor(annotation.color),
 			opacity: dark ? 0.9 : 1,
 			blend: dark ? undefined : 'multiply'
 		};
@@ -241,7 +242,7 @@ export default class Page {
 			y: round(viewRect[1]),
 			// Fit the icon into the annotation rect (22 pt)
 			scale: round((viewRect[2] - viewRect[0]) / NOTE_ICON_SIZE),
-			color: annotation.color
+			color: getDisplayColor(annotation.color)
 		});
 	}
 
@@ -256,7 +257,7 @@ export default class Page {
 		items.push({
 			kind: 'strokedRect',
 			rect: rect.map(round),
-			stroke: annotation.color,
+			stroke: getDisplayColor(annotation.color),
 			strokeWidth: 3,
 			opacity: small ? 0.2 : 1
 		});
@@ -283,7 +284,7 @@ export default class Page {
 		items.push({
 			kind: 'path',
 			d,
-			stroke: darkenHex(annotation.color, DARKEN_INK_AND_TEXT_COLOR),
+			stroke: darkenHex(getDisplayColor(annotation.color), DARKEN_INK_AND_TEXT_COLOR),
 			strokeWidth: round(position.width * this._scale),
 			cap: 'round',
 			join: 'round'
@@ -356,7 +357,7 @@ export default class Page {
 				x: round(rect[0]),
 				y: round(rect[1]),
 				scale: round(scale),
-				color: note.annotation.color,
+				color: getDisplayColor(note.annotation.color),
 				opacity: 0.5
 			});
 		}
@@ -597,7 +598,7 @@ export default class Page {
 		}
 		let position = this._p2v(annotation2.position);
 		let style = {
-			color: annotation2.color,
+			color: getDisplayColor(annotation2.color),
 			blend: this._layer._themeColorScheme === 'light' ? 'multiply' : undefined
 		};
 		let padding = 1;
@@ -949,7 +950,7 @@ export default class Page {
 					`min-height: calc(${position.fontSize}px * var(--scale-factor))`,
 					`width: calc(${width}px * var(--scale-factor))`,
 					`height: calc(${height}px * var(--scale-factor))`,
-					`color: ${darkenHex(annotation.color, DARKEN_INK_AND_TEXT_COLOR)}`,
+					`color: ${darkenHex(getDisplayColor(annotation.color), DARKEN_INK_AND_TEXT_COLOR)}`,
 					`font-size: calc(${position.fontSize}px * var(--scale-factor))`,
 					`font-family: ${window.computedFontFamily}`,
 					`transform: rotate(${rotation}deg)`
@@ -1071,7 +1072,7 @@ export default class Page {
 			let position = annotation.position;
 			ctx.globalAlpha = 0.5;
 			ctx.globalCompositeOperation = 'multiply';
-			ctx.fillStyle = annotation.color || SELECTION_COLOR;
+			ctx.fillStyle = getDisplayColor(annotation.color) || SELECTION_COLOR;
 			let rects = position.rects;
 			if (position.nextPageRects && position.pageIndex + 1 === this._pageIndex) {
 				rects = position.nextPageRects;
@@ -1085,7 +1086,7 @@ export default class Page {
 			ctx.transform(scale, 0, 0, -scale, 0, height * pixelRatio);
 			let position = annotation.position;
 			ctx.globalCompositeOperation = 'multiply';
-			ctx.fillStyle = annotation.color || SELECTION_COLOR;
+			ctx.fillStyle = getDisplayColor(annotation.color) || SELECTION_COLOR;
 			let rects = position.rects;
 			if (position.nextPageRects && position.pageIndex + 1 === this._pageIndex) {
 				rects = position.nextPageRects;
@@ -1100,7 +1101,7 @@ export default class Page {
 			let w = rect[2] - rect[0];
 			let scale2 = scale * (w / NOTE_ICON_SIZE);
 			ctx.transform(scale2, 0, 0, scale2, 0, 0);
-			this._drawNoteIconOnCanvas(ctx, annotation.color);
+			this._drawNoteIconOnCanvas(ctx, getDisplayColor(annotation.color));
 		}
 		else if (annotation.type === 'image') {
 			// Sample the displayed page, without the DOM annotation overlay,
@@ -1109,7 +1110,7 @@ export default class Page {
 			if (sourceCanvas?.width) {
 				ctx.globalAlpha = 0.5;
 				ctx.globalCompositeOperation = 'multiply';
-				ctx.fillStyle = annotation.color;
+				ctx.fillStyle = getDisplayColor(annotation.color);
 				// Original canvas to view ratio. Normally it's 1 but once zoomed too much, the canvas resolution
 				// is lower than the view, therefore, the ratio goes below 1
 				let upscaleRatio = this._originalPage.viewport.width / parseFloat(sourceCanvas.width) * devicePixelRatio;

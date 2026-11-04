@@ -6,6 +6,7 @@ import {
 } from './utilities';
 import { getRectRotationOnText } from '../selection';
 import view from '../../common/view';
+import { getDisplayColor } from '../../common/display-colors.mjs';
 
 function calculateLines(context, text, maxWidth) {
 	let words = text.split(' ');
@@ -57,7 +58,7 @@ export function drawAnnotationsOnCanvas(canvas, viewport, annotations, pageIndex
 			continue;
 		}
 
-		let { color } = annotation;
+		let color = getDisplayColor(annotation.color);
 		let position = p2v(annotation.position, viewport, pageIndex);
 		ctx.save();
 		if (annotation.type === 'highlight') {
@@ -74,7 +75,7 @@ export function drawAnnotationsOnCanvas(canvas, viewport, annotations, pageIndex
 			}
 		}
 		else if (annotation.type === 'underline') {
-			let color = annotation.color;
+			let color = getDisplayColor(annotation.color);
 			let pageData = pdfPages[pageIndex];
 			ctx.fillStyle = color;
 			let rects;
@@ -171,7 +172,7 @@ export function drawAnnotationsOnCanvas(canvas, viewport, annotations, pageIndex
 			let rect = position.rects[0];
 			let width = rect[2] - rect[0];
 			let lineHeight = position.fontSize * 1.2; // 1.2 is a common line height for many fonts
-			ctx.fillStyle = annotation.color;
+			ctx.fillStyle = getDisplayColor(annotation.color);
 			ctx.font = position.fontSize + 'px ' + window.computedFontFamily;
 
 			// Translation matrix where the drawing starts

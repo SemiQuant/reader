@@ -1,5 +1,6 @@
 import View from './common/view';
 import { createAnnotationSelectionHandler } from './common/annotation-selection-handler.mjs';
+import { setDisplayColors } from './common/display-colors.mjs';
 
 var port;
 
@@ -58,6 +59,8 @@ window.createView = (encodedOptions) => {
 	// Standalone Reading Mode ('sdt') displays only the SDT pack and has no file URL
 	let url = options.url ? new URL(options.url).toString() : undefined;
 	delete options.url;
+	setDisplayColors(options.displayColors);
+	delete options.displayColors;
 	window._view = new View({
 		...options,
 		platform: 'android',
