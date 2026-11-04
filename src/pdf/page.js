@@ -179,7 +179,7 @@ export default class Page {
 		let dark = this._layer._themeColorScheme === 'dark';
 		this._pushPositionRects(items, annotation.position, {
 			color: annotation.color,
-			opacity: dark ? 0.3 : 0.6,
+			opacity: dark ? 0.3 : 0.5,
 			// Canvas used 'lighter' (additive) in dark mode and 'multiply' in light
 			blend: dark ? 'plus-lighter' : 'multiply'
 		});
