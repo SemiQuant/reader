@@ -103,6 +103,8 @@ class SDTView extends DOMView<DOMViewState, SDTViewData> {
 
 	private _pageProgressionRTL: boolean | null = null;
 
+	private _lastViewStateJSON: string | null = null;
+
 	private get _searchContext() {
 		let searchContext = createSearchContext(getVisibleTextNodes(this._iframeDocument.body));
 		Object.defineProperty(this, '_searchContext', { value: searchContext });
@@ -568,6 +570,15 @@ class SDTView extends DOMView<DOMViewState, SDTViewData> {
 		return null;
 	}
 
+	// For PDFs, only the page, like the base view
+	override getCurrentPosition(): Position | null {
+		if (this._options.data.paged) {
+			let pageIndex = this._getVisiblePageIndex();
+			return pageIndex === null ? null : { pageIndex };
+		}
+		return super.getCurrentPosition();
+	}
+
 	protected override _getHistoryLocation(): NavLocation | null {
 		if (this._destroyed) {
 			return null;
@@ -637,6 +648,14 @@ class SDTView extends DOMView<DOMViewState, SDTViewData> {
 		this._pushHistoryPoint(true);
 	}
 
+	protected override _resizeIframeImmediate() {
+		this._keepScrollPosition(() => super._resizeIframeImmediate());
+	}
+
+	protected override _getScrollAnchorCandidates() {
+		return this._iframeDocument.querySelectorAll('#sdt-content [data-ref-path]');
+	}
+
 	protected override _handleViewUpdate(synchronous = true) {
 		if (this._destroyed) {
 			return;
@@ -651,6 +670,18 @@ class SDTView extends DOMView<DOMViewState, SDTViewData> {
 		this._lastVisibleBlockIndex = blockIndex;
 		if (blockIndex !== null) {
 			this._options.data.syncBaseView(blockIndex);
+		}
+
+		// Position comes from the base view, so only report view settings
+		// (and only when they change, since this runs frequently)
+		let viewState: DOMViewState = {
+			scale: Math.round((this.scale ?? 1) * 1000) / 1000,
+			appearance: this.appearance,
+		};
+		let viewStateJSON = JSON.stringify(viewState);
+		if (viewStateJSON !== this._lastViewStateJSON) {
+			this._lastViewStateJSON = viewStateJSON;
+			this._options.onChangeViewState(viewState);
 		}
 	}
 
@@ -854,15 +885,17 @@ class SDTView extends DOMView<DOMViewState, SDTViewData> {
 	}
 
 	protected override _setScale(scale: number) {
-		this.scale = scale;
-		let scaleString = scale.toFixed(3);
-		if (CSS.supports('scale', scaleString)) {
-			this._iframeDocument.documentElement.style.setProperty('--scale', scaleString);
-			if (isSafari) {
-				// Scaling doesn't affect getClientRects() in Safari
-				this._iframeCoordScaleFactor = scale;
+		this._keepScrollPosition(() => {
+			this.scale = scale;
+			let scaleString = scale.toFixed(3);
+			if (CSS.supports('scale', scaleString)) {
+				this._iframeDocument.documentElement.style.setProperty('--scale', scaleString);
+				if (isSafari) {
+					// Scaling doesn't affect getClientRects() in Safari
+					this._iframeCoordScaleFactor = scale;
+				}
 			}
-		}
+		});
 	}
 
 	override getReadAloudBlock(element: Element): Element | null {

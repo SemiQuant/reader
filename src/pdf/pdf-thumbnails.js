@@ -115,10 +115,12 @@ class PDFThumbnails {
 		this._thumbnails = [];
 		this._renderOptions = [];
 		this._initialized = false;
+		this._generation = 0;
 		this._renderQueue = queue({
 			concurrency: 1,
 			autostart: true
 		});
+		this._renderQueue.on('error', error => console.error(error));
 		this._init();
 	}
 
@@ -145,6 +147,7 @@ class PDFThumbnails {
 		let { pdfDocument } = this._window.PDFViewerApplication;
 
 		let pdfPage = await pdfDocument.getPage(pageIndex + 1);
+		let generation = this._generation;
 		let viewport = pdfPage.getViewport({ scale: 1 });
 		let { width: canvasWidth, height: canvasHeight, scale }
 			= getThumbnailDimensions(viewport, options);
@@ -186,16 +189,17 @@ class PDFThumbnails {
 		}
 		finally {
 			await this._pdfView.renderPageAnnotationsOnCanvas(canvas, drawViewport, pageIndex);
-			const reducedCanvas = this._reduceImage(canvas, canvasWidth, canvasHeight);
-			renderedThumbnail = {
-				pageIndex,
-				width: canvasWidth,
-				height: canvasHeight,
-				image: reducedCanvas.toDataURL()
-			};
-			this._thumbnails = this._thumbnails.slice();
-			this._thumbnails[pageIndex] = renderedThumbnail;
-			this._renderOptions[pageIndex] = options;
+			if (generation === this._generation) {
+				const reducedCanvas = this._reduceImage(canvas, canvasWidth, canvasHeight);
+				renderedThumbnail = {
+					pageIndex,
+					width: canvasWidth,
+					height: canvasHeight,
+					image: reducedCanvas.toDataURL()
+				};
+				this._thumbnails = this._thumbnails.slice();
+				this._thumbnails[pageIndex] = renderedThumbnail;
+			}
 
 			// Zeroing the width and height causes Firefox to release graphics
 			// resources immediately, which can greatly reduce memory consumption.
@@ -208,7 +212,14 @@ class PDFThumbnails {
 				pdfPage: this.pdfPage,
 			});
 		}
-		if (this._onRender && renderedThumbnail) {
+		// Callback hosts still need a reply; the sidebar requests visible pages again.
+		if (generation !== this._generation) {
+			if (this._onRender) {
+				// Retry inside this job to keep the queue's single-render concurrency.
+				await this._render(pageIndex, this._renderOptions[pageIndex]);
+			}
+		}
+		else if (this._onRender && renderedThumbnail) {
 			this._onRender(renderedThumbnail);
 		}
 		else {
@@ -225,10 +236,9 @@ class PDFThumbnails {
 	}
 
 	_queueRender(pageIndexes, options, rerenderOnly = false) {
-		// If there are no thumbnails being rerendered due to annotation changes,
-		// clear the rendering queue to only render the thumbnails that were recently
-		// scrolled into view in the sidebar thumbnails view
-		if (!this._thumbnails.some(x => x.forceRerender)) {
+		// Callback hosts expect every request delivered. The sidebar only needs its
+		// latest viewport, but annotation rerenders must survive viewport changes.
+		if (!this._onRender && !this._thumbnails.some(x => x.forceRerender)) {
 			this._renderQueue.end();
 		}
 		for (let pageIndex of pageIndexes) {
@@ -244,17 +254,21 @@ class PDFThumbnails {
 					continue;
 				}
 			}
-			let pageOptions = rerenderOnly
-				? this._renderOptions[pageIndex]
-				: options;
-			this._renderQueue.unshift(async () => this._render(pageIndex, pageOptions));
+			if (!rerenderOnly) {
+				this._renderOptions[pageIndex] = options;
+			}
+			// A queued request may have been superseded by newer size bounds.
+			this._renderQueue.unshift(async () => this._render(pageIndex, this._renderOptions[pageIndex]));
 		}
 	}
 
 	clear() {
-		this._renderQueue.end();
-		this._thumbnails = this._thumbnails.map(x => ({ ...x, image: undefined }));
-		this._renderOptions = [];
+		this._generation++;
+		if (!this._onRender) {
+			this._renderQueue.end();
+		}
+		// Discarded renders will not replace these objects and clear their rerender flags.
+		this._thumbnails = this._thumbnails.map(x => ({ ...x, image: undefined, forceRerender: false }));
 		this._onUpdate(this._thumbnails);
 	}
 

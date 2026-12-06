@@ -130,7 +130,7 @@ class PDFView {
 		this._outline = options.outline;
 		this._lightTheme = options.lightTheme;
 		this._darkTheme = options.darkTheme;
-		this._preferedColorTheme = options.colorScheme;
+		this._forcedColorScheme = options.colorScheme;
 		this._onRequestPassword = options.onRequestPassword;
 		this._onInitThumbnails = options.onInitThumbnails;
 		this._onSetThumbnails = options.onSetThumbnails;
@@ -636,6 +636,9 @@ class PDFView {
 	}
 
 	async _updateColorScheme() {
+		if (this._destroyed) {
+			return;
+		}
 		if (this._forcedColorScheme === 'light') {
 			this._colorScheme = 'light';
 		}
@@ -667,13 +670,17 @@ class PDFView {
 				this._themeColorScheme = 'light';
 			}
 
-			for (let page of this._pages) {
-				page.originalPage.reset();
+			// Cached canvases include in-flight renders and pages retained while zooming.
+			for (let pageView of this._iframeWindow.PDFViewerApplication.pdfViewer?.getCachedPageViews() || []) {
+				if (pageView.canvas) {
+					pageView.reset();
+				}
 			}
+			// Invalidate before yielding so an old thumbnail cannot be delivered in the gap.
+			this._pdfThumbnails?.clear();
 			await this._iframeWindow.PDFViewerApplication.initializedPromise;
 			if (!this._destroyed) {
 				this._iframeWindow.PDFViewerApplication.pdfViewer.update();
-				this._pdfThumbnails?.clear();
 			}
 		}
 	}
@@ -1545,6 +1552,9 @@ class PDFView {
 	}
 
 	setColorScheme(colorScheme) {
+		if (this._forcedColorScheme === colorScheme) {
+			return;
+		}
 		this._forcedColorScheme = colorScheme;
 		this._updateColorScheme();
 	}
@@ -2251,6 +2261,11 @@ class PDFView {
 		this._adjustDoubleTapZoom(position, event, blockRect);
 		win.getSelection()?.removeAllRanges();
 		return true;
+	}
+
+	getCurrentPosition() {
+		let currentPageNumber = this._iframeWindow?.PDFViewerApplication?.pdfViewer?.currentPageNumber;
+		return currentPageNumber ? { pageIndex: currentPageNumber - 1 } : null;
 	}
 
 	_getHistoryLocation() {

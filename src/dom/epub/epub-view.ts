@@ -49,6 +49,7 @@ import LRUCacheMap from "../../common/lib/lru-cache-map";
 import { mode } from "../common/lib/collection";
 import { debounce } from '../../common/lib/debounce';
 import { placeA11yVirtualCursor } from '../../common/lib/utilities';
+import { normalizeMetadataLanguage } from '../../common/read-aloud/lang';
 
 class EPUBView extends DOMView<EPUBViewState, EPUBViewData> {
 	protected _find: EPUBFindProcessor | null = null;
@@ -111,7 +112,7 @@ class EPUBView extends DOMView<EPUBViewState, EPUBViewData> {
 	}
 
 	get lang(): string {
-		return this.book.packaging.metadata.language || 'en';
+		return normalizeMetadataLanguage(this.book.packaging.metadata.language) || 'en';
 	}
 
 	protected override _handleIFrameLoaded() {
@@ -181,10 +182,6 @@ class EPUBView extends DOMView<EPUBViewState, EPUBViewData> {
 			if (this.pageProgressionRTL) {
 				console.log('Guessed RTL page progression from writing mode: ' + writingMode);
 			}
-		}
-
-		if (this._options.fontFamily) {
-			this.setFontFamily(this._options.fontFamily);
 		}
 
 		this._sectionsContainer.hidden = false;
@@ -467,6 +464,18 @@ class EPUBView extends DOMView<EPUBViewState, EPUBViewData> {
 				// No other selector types supported on EPUBs
 				throw new Error(`Unsupported Selector.type: ${selector.type}`);
 		}
+	}
+
+	override getCurrentPosition(): FragmentSelector | null {
+		let cfi = this.flow?.startCFI;
+		if (!cfi) {
+			return null;
+		}
+		return {
+			type: 'FragmentSelector',
+			conformsTo: FragmentSelectorConformsTo.EPUB3,
+			value: cfi.toString(true)
+		};
 	}
 
 	protected override _getHistoryLocation(): NavLocation | null {

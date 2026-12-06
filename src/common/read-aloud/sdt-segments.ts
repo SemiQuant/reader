@@ -23,7 +23,7 @@ import type {
 import type { TextNodeSpan } from '../sdt/position-mapper';
 import { splitTextToChunks } from './segment-split';
 import { detectLang } from '../lib/detect-lang';
-import { getBaseLanguage } from './lang';
+import { getBaseLanguage, normalizeMetadataLanguage } from './lang';
 
 /**
  * The concatenated text of one logical paragraph (a part chain), with
@@ -186,8 +186,12 @@ export function buildSDTReadAloudSegments(
  */
 export function getSDTLang(structure: StructuredDocumentText): string {
 	let props = structure.metadata.source.properties as Record<string, unknown> | undefined;
-	let lang = props?.language || props?.Language || props?.['dc:language'];
-	if (typeof lang === 'string' && lang) {
+	// Fall through to detection if metadata isn't a usable language code
+	// (e.g., "x-none", "und")
+	let lang = normalizeMetadataLanguage(props?.language)
+		|| normalizeMetadataLanguage(props?.Language)
+		|| normalizeMetadataLanguage(props?.['dc:language']);
+	if (lang) {
 		return getBaseLanguage(lang);
 	}
 	// Sample from the middle of the document rather than the start,
@@ -546,7 +550,8 @@ function makePosition(chain: ChainText, rawStart: number, rawEnd: number): SDTPo
 /**
  * Convert a character offset in a chain's text to an SDT content point.
  * Offsets that land between mappings (part separators, skipped reference
- * markers) snap inward.
+ * markers) snap inward. Points are offsets in the node's text: a mapping may
+ * cover only part of its node (from `start`) when another part was elided.
  */
 function offsetToPoint(chain: ChainText, offset: number, isEnd: boolean): number[] | null {
 	let { mappings } = chain;
@@ -558,19 +563,19 @@ function offsetToPoint(chain: ChainText, offset: number, isEnd: boolean): number
 		for (let i = mappings.length - 1; i >= 0; i--) {
 			let mapping = mappings[i];
 			if (mapping.absStart < offset) {
-				return [...mapping.ref, Math.min(offset, mapping.absEnd) - mapping.absStart];
+				return [...mapping.ref, mapping.start + Math.min(offset, mapping.absEnd) - mapping.absStart];
 			}
 		}
-		return [...mappings[0].ref, 0];
+		return [...mappings[0].ref, mappings[0].start];
 	}
 	// First mapping that ends past the offset
 	for (let mapping of mappings) {
 		if (mapping.absEnd > offset) {
-			return [...mapping.ref, Math.max(offset, mapping.absStart) - mapping.absStart];
+			return [...mapping.ref, mapping.start + Math.max(offset, mapping.absStart) - mapping.absStart];
 		}
 	}
 	let last = mappings[mappings.length - 1];
-	return [...last.ref, last.absEnd - last.absStart];
+	return [...last.ref, last.end];
 }
 
 function getTextSpans(chain: ChainText, rawStart: number, rawEnd: number): TextNodeSpan[] {

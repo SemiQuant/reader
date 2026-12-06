@@ -796,6 +796,10 @@ class Reader {
 				this._secondaryView = null;
 				this._secondaryViewContainer.replaceChildren();
 				this._lastViewPrimary = true;
+				if (!this._state.primary) {
+					this._updateState({ primary: true });
+					this._onChangeActiveView?.(true);
+				}
 				this._onChangeViewState(null, false);
 			}
 			// Change existing split type
@@ -975,16 +979,42 @@ class Reader {
 	}
 
 	/**
+	 * Text selected in the view the user last used. The position is in the
+	 * document's annotation position format (e.g. PDF rects), even when the
+	 * text is selected in Reading Mode
+	 * @returns {Pick<import('./types').Annotation, 'text' | 'position' | 'pageLabel'> | null}
+	 */
+	getSelection() {
+		let annotation = this._state[this._lastViewPrimary ? 'primaryViewSelectionPopup' : 'secondaryViewSelectionPopup']
+			?.annotation;
+		if (!annotation) {
+			return null;
+		}
+		let { text, position, pageLabel } = annotation;
+		return { text, position, pageLabel: pageLabel || undefined };
+	}
+
+	/**
+	 * Where the user is in the view they last used, in the document's
+	 * annotation position format, also in Reading Mode: { pageIndex } for
+	 * PDFs, a selector for the first visible text for EPUBs and snapshots
+	 * @returns {import('./types').SourcePosition | null}
+	 */
+	getCurrentPosition() {
+		return this._lastView?.getCurrentPosition() ?? null;
+	}
+
+	/**
 	 * @returns {Object | null}
 	 */
 	getSelectionPosition() {
-		return this._state[this._lastViewPrimary ? 'primaryViewSelectionPopup' : 'secondaryViewSelectionPopup']
-			?.annotation?.position ?? null;
+		return this.getSelection()?.position ?? null;
 	}
 
 	_handleAppearanceChange(params) {
-		for (let view of this._views) {
-			view.setAppearance?.(params);
+		// Only update the appearance of visible views, not hidden base/SDT views
+		for (let view of [this._activePrimaryView, this._activeSecondaryView]) {
+			view?.setAppearance?.(params);
 		}
 	}
 
@@ -1911,7 +1941,21 @@ class Reader {
 		};
 
 		let onChangeViewState = debounce((state) => {
-			this._updateState({ [primary ? 'primaryViewState' : 'secondaryViewState']: state });
+			let stateKey = primary ? 'primaryViewState' : 'secondaryViewState';
+			let previousState = this._state[stateKey];
+			// The base view and the Reading Mode view each report only their
+			// own part of the state
+			if (sdt) {
+				// Nothing to save until the base view has reported a position
+				if (!previousState) {
+					return;
+				}
+				state = { ...previousState, sdtViewState: state };
+			}
+			else if (previousState?.sdtViewState) {
+				state = { ...state, sdtViewState: previousState.sdtViewState };
+			}
+			this._updateState({ [stateKey]: state });
 			if (!primary) {
 				let { splitType, splitSize } = this._state;
 				state = { ...state, splitType, splitSize };
@@ -2148,7 +2192,9 @@ class Reader {
 			}
 			view = new SDTView({
 				...common,
-				viewState: {},
+				fontFamily: this._state.fontFamily,
+				hyphenate: this._state.hyphenate,
+				viewState: this._state[primary ? 'primaryViewState' : 'secondaryViewState']?.sdtViewState ?? {},
 				data: {
 					structure: this._sdt.structure,
 					mapper: this._sdt.mapper,
@@ -2958,6 +3004,10 @@ class Reader {
 
 	get toolType() {
 		return this._state.tool.type;
+	}
+
+	get selectedAnnotationIDs() {
+		return this._state.selectedAnnotationIDs;
 	}
 
 	get zoomAutoEnabled() {
